@@ -1,176 +1,90 @@
-import asyncio
+"""Sends a Telegram message if the Stadtreinigung Hamburg picks up waste tomorrow."""
+import html
+import os
+import re
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
+
 import requests
 from bs4 import BeautifulSoup
-import telegram
-import re
-from datetime import datetime, timedelta
-import locale
-import os
 
-# Set German locale
-try:
-    locale.setlocale(locale.LC_ALL, 'de_DE.utf8')
-except locale.Error:
-    try:
-        locale.setlocale(locale.LC_ALL, 'de_DE.UTF-8')
-    except locale.Error:
-        print("Warning: Could not set German locale. Using manual month mapping.")
+MONTHS = {m: i for i, m in enumerate(
+    ['januar', 'februar', 'märz', 'april', 'mai', 'juni', 'juli', 'august',
+     'september', 'oktober', 'november', 'dezember'], 1)}
+DATE_RE = re.compile(r'(\d{1,2})\.\s*([A-Za-zÄÖÜäöü]+)\s+(\d{4})')
+WEEKDAYS = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag']
 
-# German month names mapping to ensure consistency
-GERMAN_MONTHS = {
-    1: 'Januar',
-    2: 'Februar', 
-    3: 'März',
-    4: 'April',
-    5: 'Mai',
-    6: 'Juni',
-    7: 'Juli',
-    8: 'August',
-    9: 'September',
-    10: 'Oktober',
-    11: 'November',
-    12: 'Dezember'
-}
 
-# English month names mapping (for website compatibility)
-ENGLISH_MONTHS = {
-    1: 'January',
-    2: 'February',
-    3: 'March',
-    4: 'April',
-    5: 'May',
-    6: 'June',
-    7: 'July',
-    8: 'August',
-    9: 'September',
-    10: 'October',
-    11: 'November',
-    12: 'December'
-}
+def parse_pickups(html):
+    """Returns {date: [container, ...]}. Raises instead of guessing if the page looks different."""
+    table = BeautifulSoup(html, 'html.parser').find('table')
+    if table is None:
+        raise ValueError('Keine Tabelle auf der Seite gefunden – Layout geändert?')
+    pickups = {}
+    for row in table.find_all('tr'):
+        cells = row.find_all('td')
+        if len(cells) < 2:
+            continue  # header row
+        raw = cells[0].get_text(' ', strip=True)
+        m = DATE_RE.search(raw)
+        if not m or m.group(2).lower() not in MONTHS:
+            raise ValueError(f'Unbekanntes Datumsformat: {raw!r}')
+        day = date(int(m.group(3)), MONTHS[m.group(2).lower()], int(m.group(1)))
+        names = [li.find('p').get_text(' ', strip=True) for li in cells[1].find_all('li') if li.find('p')]
+        names = [n for n in names if n]
+        if not names:
+            raise ValueError(f'Keine Behälter für {day} gefunden')
+        pickups.setdefault(day, []).extend(names)
+    if not pickups:
+        raise ValueError('Tabelle enthält keine Termine – Layout geändert?')
+    return pickups
 
-def format_german_date(date_obj):
-    """Format date with German month names"""
-    day = date_obj.day
-    month = GERMAN_MONTHS[date_obj.month]
-    year = date_obj.year
-    return f"{day}. {month} {year}"
 
-def format_english_date(date_obj):
-    """Format date with English month names"""
-    day = date_obj.day
-    month = ENGLISH_MONTHS[date_obj.month]
-    year = date_obj.year
-    return f"{day}. {month} {year}"
+ICONS = [('rest', '⚫'), ('wert', '🟡'), ('gelb', '🟡'), ('bio', '🟢'), ('papier', '🔵'),
+         ('laub', '🍂'), ('weihnacht', '🎄')]
+MONTH_NAMES = [m.capitalize() for m in MONTHS]
 
-def get_date_variants(date_obj):
-    """Get both German and English date formats for checking"""
-    return [format_german_date(date_obj), format_english_date(date_obj)]
 
-# Telegram bot setup
-token = os.getenv('YOUR_BOT_TOKEN')
-chat_id = os.getenv('YOUR_CHAT_ID')
-url = os.getenv('URL_STADTREINIGUNG')
+def icon(name):
+    return next((i for key, i in ICONS if key in name.lower()), '🗑️')
 
-# Validate environment variables
-if not token:
-    raise ValueError("YOUR_BOT_TOKEN environment variable is not set")
-if not chat_id:
-    raise ValueError("YOUR_CHAT_ID environment variable is not set")
-if not url:
-    raise ValueError("URL_STADTREINIGUNG environment variable is not set")
 
-print(f"Initializing bot with token: {token[:5]}...{token[-5:]}")
-print(f"Chat ID: {chat_id}")
-print(f"URL: {url}")
+def build_message(day, containers, next_day=None, next_containers=()):
+    """Telegram HTML message for a pickup on `day`, optionally with a preview of the following one."""
+    lines = [f'🚛 <b>Morgen ist Müllabfuhr!</b>',
+             f'📅 {WEEKDAYS[day.weekday()]}, {day.day}. {MONTH_NAMES[day.month - 1]}', '']
+    lines += [f'{icon(c)} {html.escape(c)}' for c in containers]
+    lines += ['', '<i>Bitte heute Abend rausstellen.</i>']
+    if next_day:
+        nxt = ', '.join(f'{icon(c)} {html.escape(c)}' for c in next_containers)
+        lines.append(f'\n⏭️ Danach: {WEEKDAYS[next_day.weekday()][:2]}., {next_day:%d.%m.} – {nxt}')
+    return '\n'.join(lines)
 
-bot = telegram.Bot(token=token)
 
-async def main():
-    try:
-        # Get the page
-        print(f"Fetching data from URL: {url}")
-        page = requests.get(url)
-        page.raise_for_status()  # Raise an exception for HTTP errors
+def send(token, chat_id, text):
+    r = requests.post(f'https://api.telegram.org/bot{token}/sendMessage', timeout=30,
+                      json={'chat_id': chat_id, 'text': text, 'parse_mode': 'HTML'})
+    r.raise_for_status()  # ponytail: no retry, Jenkins shows the failure; add retry if Telegram flakes
 
-        # Parse the page with BeautifulSoup
-        print("Parsing HTML content")
-        soup = BeautifulSoup(page.content, 'html.parser')
 
-        # Find the table
-        table = soup.find('table')
-        if not table:
-            raise ValueError("Could not find table in HTML content")
+def main():
+    token, chat_id, url = (os.environ[k] for k in ('YOUR_BOT_TOKEN', 'YOUR_CHAT_ID', 'URL_STADTREINIGUNG'))
+    # Berlin time, not container time (UTC): a run shortly after midnight must not see "tomorrow" as today.
+    tomorrow = datetime.now(ZoneInfo('Europe/Berlin')).date() + timedelta(days=1)
 
-        # Extract the information
-        rows = table.find_all('tr')
-        data = []
-        for row in rows:
-            cols = row.find_all('td')
-            cols = [col.text.strip() for col in cols]
-            data.append(cols)
+    page = requests.get(url, timeout=30, headers={'User-Agent': 'Mozilla/5.0 HH-Muell-Bot'})
+    page.raise_for_status()
+    pickups = parse_pickups(page.text)
 
-        # Check for tomorrow's date
-        tomorrow = datetime.now() + timedelta(days=1)
-        date_variants = get_date_variants(tomorrow)
-        print(f"Looking for tomorrow's date in table. Variants: {date_variants}")
-        
-        # Search through all rows to find tomorrow's date
-        date_found = False
-        found_date = None
-        message = None
-        
-        for i, row_data in enumerate(data):
-            if not row_data or len(row_data) == 0:
-                continue
-                
-            # Join the row to check if tomorrow's date is in it
-            row_text = ' '.join(row_data)
-            
-            # Check if any date variant is in this row
-            for date_str in date_variants:
-                if date_str in row_text:
-                    print(f"Found tomorrow's date in row {i}: {row_data}")
-                    date_found = True
-                    found_date = date_str
-                    
-                    # Process this row to create the message
-                    row_processed = row_data.copy()
-                    row_processed = [re.sub(r'(.*\d{1,2}\.\s+[A-Za-z]+\s+\d{4})', r'\1\n', col) for col in row_processed]
-                    row_processed = [re.sub(r'(alle \d{1,2}\s+[A-Za-z]+)', r'\1\n', col) for col in row_processed]
-                    row_processed = [re.sub(r'alle 4 Wochen', ',', col) for col in row_processed]
-                    row_processed = [re.sub(r'14-täglich', ',', col) for col in row_processed]
-                    row_processed = [re.sub(r'1 x wöchentlich', ',', col) for col in row_processed]
-                    message = ' '.join(row_processed)
-                    message = re.sub(r'\s+', ' ', message)  # Removing extra spaces
-                    message = re.sub(r'(\d{4})', r'\1\n\n', message)  # insert new line after year
-                    # Replacing last comma with period
-                    if message and message[-1] == ',':
-                        message = message[:-1] + '.'
-                    break
-            
-            if date_found:
-                break
-        
-        if date_found:
-            print(f"Date found in message: '{found_date}'. Sending Telegram notification...")
-            try:
-                sent_message = bot.send_message(chat_id=chat_id, text=message)
-                if sent_message:
-                    print("Message sent successfully.")
-                else:
-                    print("Message sending failed.")
-            except Exception as e:
-                print(f"Error sending Telegram message: {e}")
-                raise
-        else:
-            print(f"None of the date variants {date_variants} found in message. Message not sent.")
-    
-    except requests.exceptions.RequestException as e:
-        print(f"Error fetching data from URL: {e}")
-        raise
-    except Exception as e:
-        print(f"An error occurred: {e}")
-        raise
+    if tomorrow not in pickups:
+        print(f'Keine Abholung am {tomorrow}. Termine auf der Seite: {sorted(pickups)[0]} bis {sorted(pickups)[-1]}')
+        return
+    later = sorted(d for d in pickups if d > tomorrow)
+    nxt = later[0] if later else None
+    text = build_message(tomorrow, pickups[tomorrow], nxt, pickups.get(nxt, ()))
+    print(text)
+    send(token, chat_id, text)
+
 
 if __name__ == '__main__':
-    asyncio.run(main())
+    main()
