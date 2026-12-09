@@ -13,8 +13,8 @@ assert p[date(2026, 12, 9)] == ['Schwarze Restmülltonne', 'Gelbe Wertstofftonne
 assert date(2026, 12, 19) in p and date(2026, 12, 4) not in p   # old bug: "9. Dezember" matched the 19th
 assert p[date(2027, 3, 4)] == ['Grüne Biotonne']                 # umlaut month
 m = build_message(date(2026, 12, 9), p[date(2026, 12, 9)], date(2026, 12, 19), p[date(2026, 12, 19)])
-assert '📅 Mittwoch, 9. Dezember' in m and '⚫ Schwarze Restmülltonne' in m and '🟡 Gelbe' in m
-assert m.endswith('Sa., 19.12. – 🔵 Blaue Papiertonne')
+assert m.split('\n')[0] == '<b>⚫ Restmüll · 🟡 Wertstoff</b>'  # bins first: visible in notification preview
+assert 'Mittwoch, 9. Dezember' in m and m.endswith('Sa., 19.12. – 🔵 Papier')
 assert '&lt;b&gt;' in build_message(date(2026, 12, 9), ['<b>'])  # page text can't break Telegram HTML
 for bad in ['<p>kein table</p>', '<table><tr><th>x</th></tr></table>', '<table>' + row('09. Dez 2026', 'X') + '</table>']:
     try: parse_pickups(bad); raise AssertionError(bad)

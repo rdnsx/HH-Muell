@@ -40,23 +40,22 @@ def parse_pickups(html):
     return pickups
 
 
-ICONS = [('rest', '⚫'), ('wert', '🟡'), ('gelb', '🟡'), ('bio', '🟢'), ('papier', '🔵'),
-         ('laub', '🍂'), ('weihnacht', '🎄')]
+BINS = [('rest', '⚫ Restmüll'), ('wert', '🟡 Wertstoff'), ('gelb', '🟡 Wertstoff'), ('bio', '🟢 Bio'),
+        ('papier', '🔵 Papier'), ('laub', '🍂 Laubsäcke'), ('weihnacht', '🎄 Weihnachtsbäume')]
 MONTH_NAMES = [m.capitalize() for m in MONTHS]
 
 
-def icon(name):
-    return next((i for key, i in ICONS if key in name.lower()), '🗑️')
+def short(name):
+    """Short label with icon; unknown containers keep their full page name."""
+    return next((s for key, s in BINS if key in name.lower()), f'🗑️ {html.escape(name)}')
 
 
 def build_message(day, containers, next_day=None, next_containers=()):
-    """Telegram HTML message for a pickup on `day`, optionally with a preview of the following one."""
-    lines = [f'🚛 <b>Morgen ist Müllabfuhr!</b>',
-             f'📅 {WEEKDAYS[day.weekday()]}, {day.day}. {MONTH_NAMES[day.month - 1]}', '']
-    lines += [f'{icon(c)} {html.escape(c)}' for c in containers]
-    lines += ['', '<i>Bitte heute Abend rausstellen.</i>']
+    """Telegram HTML message. The bins come first so the phone's notification preview shows them."""
+    lines = ['<b>' + ' · '.join(short(c) for c in containers) + '</b>',
+             f'Morgen rausstellen – {WEEKDAYS[day.weekday()]}, {day.day}. {MONTH_NAMES[day.month - 1]}']
     if next_day:
-        nxt = ', '.join(f'{icon(c)} {html.escape(c)}' for c in next_containers)
+        nxt = ' · '.join(short(c) for c in next_containers)
         lines.append(f'\n⏭️ Danach: {WEEKDAYS[next_day.weekday()][:2]}., {next_day:%d.%m.} – {nxt}')
     return '\n'.join(lines)
 
